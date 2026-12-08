@@ -30,16 +30,37 @@ from .llm import ask_structured
 from .scraper_agent import DESC_DIR, fetch_posting_text
 
 
+class InterviewQA(BaseModel):
+    question: str
+    answer: str = Field(description="Short model answer using only facts from the candidate's documents.")
+
+
 class TailoredApplication(BaseModel):
     candidate_name: str = Field(description="Candidate's name exactly as on the CVs.")
     cv_markdown: str = Field(
-        description="Full tailored CV in simple Markdown: '# Name', '## Section', '- bullet', **bold**."
+        description="Full tailored one-page CV in simple Markdown: '# Name', '## Section', '- bullet', **bold**."
     )
     cover_letter: str = Field(description="Cover letter as plain paragraphs separated by blank lines.")
     match_summary: str = Field(description="2-4 sentences: how well the candidate fits this job.")
     matched_keywords: list[str]
+    top_keywords: list[str] = Field(description="The posting's 15 most important keywords, in its own wording.")
     gaps: list[str] = Field(description="Requirements in the posting the CV does not show.")
     match_score: int = Field(description="0-100 honest fit estimate.")
+    change_log: list[str] = Field(description="What was reordered, reworded or cut compared with the source CVs.")
+    ats_audit: list[str] = Field(description="ATS checks done: headings, date format, one column, keywords present.")
+    items_to_verify: list[str] = Field(description="Claims the candidate should double-check before sending.")
+    interview_qa: list[InterviewQA] = Field(description="3 likely interview questions with short answers.")
+
+
+class CVReview(BaseModel):
+    cv_markdown: str = Field(description="The CV after your edits, same Markdown format. Unchanged if it was fine.")
+    edits: list[str] = Field(description="Each edit you made and why, one line each. Empty if none.")
+    verdict: str = Field(description="One sentence: would this CV pass a 6-second HR scan for this job?")
+
+
+class ShorterCV(BaseModel):
+    cv_markdown: str = Field(description="The shortened CV, same Markdown format.")
+    cuts: list[str] = Field(description="What you removed or compressed, one line each.")
 
 
 SYSTEM = """You are Rosie, a careful career coach who tailors a candidate's CV and cover letter to one job.
@@ -54,12 +75,30 @@ Rules:
 - Put the experience and skills most relevant to this job first, and mirror the posting's
   key terms where the documents truthfully support them (helps ATS screening).
 - Follow the layout and section order of the candidate's most recent CV.
-- Keep the CV to about 1-2 pages. Keep the contact details from the most recent CV.
+- The CV must fit on ONE page: one column, no tables, images or text boxes, standard
+  headings. Keep the contact details from the most recent CV.
 - Cover letter: 250-350 words, addressed to the company, specific to the role, no clichés,
   no claims beyond the documents. Match the tone of the candidate's earlier letters.
   Sign with the candidate's name.
 - Be honest about the candidate's Finnish level exactly as the documents state it.
 - List real gaps in "gaps" instead of hiding them."""
+
+REVIEW_SYSTEM = """You are Steve, the lead agent, reviewing a CV that Rosie tailored for one job.
+Read it like an HR screener doing a 6-second scan, then fix what fails:
+- The title line and the first summary sentence name the role and the candidate's 2-3 strongest
+  matches for this job.
+- No filler words ("hard-working", "passionate", "dynamic", "results-driven", "team player").
+- The posting's keywords appear in the posting's own wording, but only where the candidate's
+  documents back them up.
+- Bullets start with strong action verbs and keep their numbers.
+- It still fits on one page: never make it longer.
+Never add facts that are not in the candidate's documents. Keep the Markdown format and any
+fixed blocks exactly. If the CV already passes, return it unchanged with no edits."""
+
+SHORTEN_SYSTEM = """You shorten a tailored CV so it fits on one printed page. Keep the header, the
+contact line, the title line and every employer, title and date. Cut or merge the bullets and skills
+least relevant to the job first, then shorten long sentences. Never add anything new. Keep the
+Markdown format and any fixed blocks exactly."""
 
 DOC_SUFFIXES = (".docx", ".pdf", ".md", ".txt")
 CATEGORY_KEYWORDS = {
@@ -323,24 +362,24 @@ Posting:
         model=config.TAILOR_MODEL, system=system, prompt=prompt, schema=TailoredApplication, effort="high"
     )
 
+    cv_md = app.cv_markdown
+    review = None
+    if config.REVIEW_CVS:
+        log("Steve is reviewing the CV like an HR screener...")
+        review = review_cv(job, posting, cv_md, docs)
+        cv_md = review.cv_markdown or cv_md
+
     folder = application_folder(job, category)
     folder.mkdir(parents=True, exist_ok=True)
     name = _safe(config.CANDIDATE_NAME or app.candidate_name or "CV", 40)
     role = _safe(job["Job title"], 50)
     cv_path = folder / f"{name} - {role} - CV.docx"
     letter_path = folder / f"{name} - {role} - Cover letter.docx"
-    from .ats_docx import cv_markdown_to_docx, letter_to_docx
-    cv_markdown_to_docx(app.cv_markdown, cv_path)
+    from .ats_docx import letter_to_docx
+    cv_md, pages, cuts = fit_one_page(cv_md, cv_path, job, log=log)
     letter_to_docx(app.cover_letter, letter_path, role=job["Job title"])
     (folder / "notes.md").write_text(
-        f"# {job['Job title']} at {job['Company']}\n\n"
-        f"Link: {job['Link']}\n\nFinnish required: {job['Finnish required']} ({job['Finnish evidence']})\n\n"
-        f"Match score: {app.match_score}/100\n\n{app.match_summary}\n\n"
-        f"## Matched keywords\n" + "".join(f"- {k}\n" for k in app.matched_keywords)
-        + "\n## Gaps to prepare for\n" + "".join(f"- {g}\n" for g in app.gaps)
-        + "\n## Source documents used\n" + "".join(f"- {p}\n" for p, _ in sources),
-        encoding="utf-8",
-    )
+        render_notes(job, app, review, pages, cuts, sources), encoding="utf-8")
     status = job["Apply status"] if job["Apply status"] not in ("", "Not applied") else "To apply"
     job_store.update_job(job_id, **{"Tailored files": str(folder), "Apply status": status})
     log(f"Saved to {folder}")
@@ -352,5 +391,93 @@ Posting:
         "match_score": app.match_score,
         "match_summary": app.match_summary,
         "gaps": app.gaps,
+        "cv_pages": pages,
+        "review_edits": review.edits if review else [],
         "sources": [str(p) for p, _ in sources],
     }
+
+
+# ---------- review and one-page check ----------
+
+def review_cv(job: dict, posting: str, cv_markdown: str, docs: str) -> CVReview:
+    """Runbook step 5b: Steve checks the CV as an HR screener would and fixes what fails."""
+    system = REVIEW_SYSTEM
+    fixed = config.CV_DIR / "cv_fixed_blocks.md"
+    if fixed.exists():
+        system += "\n\nFixed blocks and format rules to keep:\n" + fixed.read_text(encoding="utf-8")
+    return ask_structured(
+        model=config.MODEL,
+        system=system,
+        prompt=(f"<job>\nTitle: {job['Job title']}\nCompany: {job['Company']}\nPosting:\n"
+                f"{posting or '(not available)'}\n</job>\n\n<candidate_documents>\n{docs}\n"
+                f"</candidate_documents>\n\n<cv_to_review>\n{cv_markdown}\n</cv_to_review>"),
+        schema=CVReview,
+        effort="medium",
+    )
+
+
+def fit_one_page(cv_markdown: str, cv_path: Path, job: dict, log=print) -> tuple[str, int | None, list[str]]:
+    """Render the CV and, while it runs past one page, ask Rosie to shorten it.
+    Returns the final Markdown, its page count (None if it could not be measured) and the cuts made."""
+    from .ats_docx import cv_markdown_to_docx, page_count
+
+    cuts: list[str] = []
+    for attempt in range(config.MAX_SHORTEN_ATTEMPTS + 1):
+        cv_markdown_to_docx(cv_markdown, cv_path)
+        pages = page_count(cv_path)
+        if pages is None:
+            log("Could not check the page count (LibreOffice not found); check the CV by eye.")
+            return cv_markdown, None, cuts
+        if pages <= 1 or attempt == config.MAX_SHORTEN_ATTEMPTS:
+            if pages > 1:
+                log(f"The CV is still {pages} pages after {attempt} shortening rounds; trim it by hand.")
+            return cv_markdown, pages, cuts
+        log(f"The CV runs to {pages} pages; shortening it...")
+        short = ask_structured(
+            model=config.TAILOR_MODEL,
+            system=SHORTEN_SYSTEM,
+            prompt=(f"Job: {job['Job title']} at {job['Company']}\n"
+                    f"The CV below prints on {pages} pages. Make it fit on one.\n\n{cv_markdown}"),
+            schema=ShorterCV,
+            effort="medium",
+        )
+        cv_markdown = short.cv_markdown
+        cuts += short.cuts
+    return cv_markdown, pages, cuts
+
+
+def _bullets(items) -> str:
+    return "".join(f"- {i}\n" for i in items) or "- (none)\n"
+
+
+def render_notes(job: dict, app: TailoredApplication, review: CVReview | None, pages: int | None,
+                 cuts: list[str], sources: list[tuple[Path, str]]) -> str:
+    if pages is None:
+        page_line = "Not checked (LibreOffice not found). Open the CV and make sure it fits one page."
+    elif pages <= 1:
+        page_line = "Fits on one page."
+    else:
+        page_line = f"WARNING: still {pages} pages. Trim it by hand before sending."
+    review_part = (
+        f"Verdict: {review.verdict}\n\n" + _bullets(review.edits) if review else "Review step turned off.\n"
+    )
+    qa = "".join(f"**Q: {q.question}**\n\n{q.answer}\n\n" for q in app.interview_qa) or "(none)\n"
+    return (
+        f"# {job['Job title']} at {job['Company']}\n\n"
+        f"Link: {job['Link']}\n\n"
+        f"Apply: {job.get('Apply link') or job['Link']} ({job.get('How to apply') or 'see posting'})\n\n"
+        f"Level: {job.get('Level') or 'not stated'}\n\n"
+        f"Finnish required: {job['Finnish required']} ({job['Finnish evidence']})\n\n"
+        f"Match score: {app.match_score}/100\n\n{app.match_summary}\n\n"
+        f"## Top keywords\n" + _bullets(app.top_keywords)
+        + "\n## Matched keywords\n" + _bullets(app.matched_keywords)
+        + "\n## Gaps to prepare for\n" + _bullets(app.gaps)
+        + "\n## Change log\n" + _bullets(app.change_log)
+        + "\n## ATS audit\n" + _bullets(app.ats_audit)
+        + f"\nPage check: {page_line}\n"
+        + ("\n## Cut to fit one page\n" + _bullets(cuts) if cuts else "")
+        + "\n## Steve's review\n" + review_part
+        + "\n## Items to verify\n" + _bullets(app.items_to_verify)
+        + "\n## Interview questions\n\n" + qa
+        + "## Source documents used\n" + _bullets(p for p, _ in sources)
+    )
