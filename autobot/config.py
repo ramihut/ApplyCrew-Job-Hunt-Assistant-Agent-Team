@@ -56,6 +56,14 @@ GMAIL_QUERY = os.getenv(
 # Fetch each job's own page to read the full description (better Finnish detection).
 FETCH_JOB_PAGES = os.getenv("AUTOBOT_FETCH_JOB_PAGES", "true").lower() == "true"
 
+# After Rosie drafts a CV, Steve reviews it like an HR screener (runbook step 5b).
+REVIEW_CVS = os.getenv("AUTOBOT_REVIEW_CVS", "true").lower() == "true"
+# LibreOffice is used to check the CV fits one page. Found on PATH or in the usual install
+# folders; set AUTOBOT_SOFFICE to its full path if it lives elsewhere.
+SOFFICE = os.getenv("AUTOBOT_SOFFICE", "").strip()
+# How many times Rosie may shorten a CV that runs past one page.
+MAX_SHORTEN_ATTEMPTS = int(os.getenv("AUTOBOT_MAX_SHORTEN_ATTEMPTS", "2"))
+
 # Language for the tailored CV and cover letter: "auto" follows the job posting.
 APPLICATION_LANGUAGE = os.getenv("AUTOBOT_APPLICATION_LANGUAGE", "English")
 

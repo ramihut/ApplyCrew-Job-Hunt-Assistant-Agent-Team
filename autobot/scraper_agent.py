@@ -4,8 +4,9 @@ the Excel tracker."""
 
 import json
 import re
+from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import parse_qs, urlparse, urlunparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -44,6 +45,8 @@ class PostingCheck(BaseModel):
     deadline: str = Field(description="YYYY-MM-DD if the posting states a deadline, else empty.")
     field: str
     location: str
+    level: str = Field(description="Seniority: Internship, Entry level, Associate, Mid-Senior level, Director, "
+                       "Executive, or empty if the posting does not make it clear.")
 
 
 FINNISH_RULES = """How to decide "finnish_required":
@@ -106,32 +109,121 @@ def source_of(sender: str) -> str:
     return "Other"
 
 
-def fetch_posting_text(url: str) -> str:
-    """Best effort: download the job page and return its readable text."""
-    if not url:
-        return ""
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                  "Chrome/120 Safari/537.36",
+    "Accept-Language": "en-US,en;q=0.9,fi;q=0.8",
+}
+LINKEDIN_GUEST = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{}"
+
+
+@dataclass
+class Posting:
+    """What one job page tells us. Empty strings when the page did not say."""
+    text: str = ""
+    level: str = ""          # LinkedIn "Seniority level", e.g. "Entry level"
+    apply_link: str = ""     # company's own job page when known, else the posting link
+    how_to_apply: str = ""   # "Company site", "Easy Apply", "Via LinkedIn Apply button", ...
+
+
+def linkedin_job_id(url: str) -> str:
+    m = re.search(r"linkedin\.com/(?:comm/)?jobs(?:-guest/jobs/api/jobPosting|/view)/(\d+)", url or "")
+    return m.group(1) if m else ""
+
+
+def _get(url: str) -> str:
     try:
-        r = requests.get(
-            url,
-            timeout=20,
-            headers={"User-Agent": "Mozilla/5.0 (job-alert-tracker)", "Accept-Language": "en,fi;q=0.8"},
-        )
-        if r.status_code != 200:
-            return ""
+        r = requests.get(url, timeout=20, headers=HEADERS)
     except requests.RequestException:
         return ""
-    soup = BeautifulSoup(r.text, "html.parser")
+    return r.text if r.status_code == 200 else ""
+
+
+def _text_of(node) -> str:
+    return re.sub(r"\n{2,}", "\n", node.get_text("\n", strip=True))[:20000]
+
+
+def _external_apply_url(soup, html: str) -> str:
+    """LinkedIn hides the company's apply URL in <code id="applyUrl"><!--"..."--></code>."""
+    raw = ""
+    code = soup.select_one("code#applyUrl")
+    if code is not None:
+        raw = code.decode_contents()
+    else:
+        m = re.search(r'"(https://www\.linkedin\.com/jobs/view/externalApply/[^"]+)"', html)
+        raw = m.group(1) if m else ""
+    m = re.search(r'https?://[^"\s<>]+', raw.replace("&amp;", "&"))
+    if not m:
+        return ""
+    url = m.group(0)
+    target = parse_qs(urlparse(url).query).get("url")
+    return target[0] if target else url
+
+
+def parse_linkedin_posting(html: str, link: str = "") -> Posting:
+    soup = BeautifulSoup(html, "html.parser")
+    desc = soup.select_one(".show-more-less-html__markup") or soup.select_one(".description__text")
+    if desc is None:
+        return Posting()
+    level = ""
+    for item in soup.select(".description__job-criteria-item"):
+        head = item.select_one(".description__job-criteria-subheader")
+        val = item.select_one(".description__job-criteria-text")
+        if head and val and "seniority" in head.get_text().lower():
+            level = val.get_text(" ", strip=True)
+    external = _external_apply_url(soup, html)
+    if external:
+        apply_link, how = external, "Company site"
+    else:
+        apply_link = link
+        how = "Easy Apply" if "easy apply" in html.lower() else "Via LinkedIn Apply button"
+    return Posting(text=_text_of(desc), level=level, apply_link=apply_link, how_to_apply=how)
+
+
+APPLY_WORDS = ("apply", "hae ", "hakemaan", "jätä hakemus", "siirry hakemaan", "ansök")
+
+
+def parse_generic_posting(html: str, link: str) -> Posting:
+    soup = BeautifulSoup(html, "html.parser")
+    apply_link = ""
+    for a in soup.find_all("a", href=True):
+        label = (a.get_text(" ", strip=True) + " ").lower()
+        href = a["href"]
+        if href.startswith("http") and any(w in label for w in APPLY_WORDS):
+            apply_link = href
+            break
     for tag in soup(["script", "style", "nav", "footer", "header", "noscript"]):
         tag.decompose()
-    main = (
-        soup.select_one(".description__text")  # LinkedIn public job page
-        or soup.select_one(".description")
-        or soup.select_one("main")
-        or soup.body
-        or soup
-    )
-    text = re.sub(r"\n{2,}", "\n", main.get_text("\n", strip=True))
-    return text[:20000]
+    main = soup.select_one(".description") or soup.select_one("main") or soup.body or soup
+    if apply_link and urlparse(apply_link).netloc != urlparse(link).netloc:
+        how = "Company site"
+    else:
+        apply_link = apply_link or link
+        how = "Via Duunitori" if "duunitori.fi" in link else "See posting"
+    return Posting(text=_text_of(main), apply_link=apply_link, how_to_apply=how)
+
+
+def fetch_posting(url: str) -> Posting:
+    """Best effort: download the job page. LinkedIn jobs are read through the public guest
+    endpoint (no login wall), with the normal job page as a fallback."""
+    if not url:
+        return Posting()
+    job_id = linkedin_job_id(url)
+    if job_id:
+        link = f"https://www.linkedin.com/jobs/view/{job_id}/"
+        for page in (LINKEDIN_GUEST.format(job_id), link):
+            html = _get(page)
+            if html:
+                posting = parse_linkedin_posting(html, link)
+                if posting.text:
+                    return posting
+        return Posting()
+    html = _get(url)
+    return parse_generic_posting(html, url) if html else Posting()
+
+
+def fetch_posting_text(url: str) -> str:
+    return fetch_posting(url).text
 
 
 # ---------- the agent's steps ----------
@@ -164,6 +256,14 @@ def check_posting(job: AlertJob, posting: str) -> PostingCheck:
         schema=PostingCheck,
         effort="low",
     )
+
+
+def _default_how(link: str) -> str:
+    if "linkedin.com" in link:
+        return "Via LinkedIn Apply button"
+    if "duunitori.fi" in link:
+        return "Via Duunitori"
+    return "See posting" if link else ""
 
 
 def run(days: int = None, max_emails: int = 100, log=print) -> dict:
@@ -204,19 +304,25 @@ def run(days: int = None, max_emails: int = 100, log=print) -> dict:
                 "Link": link,
                 "Email date": email["date"],
             }
-            if config.FETCH_JOB_PAGES and link:
-                posting = fetch_posting_text(link)
-                if len(posting) > 300:
-                    (DESC_DIR / f"{job_id}.txt").write_text(posting, encoding="utf-8")
-                    try:
-                        chk = check_posting(job, posting)
-                        row["Finnish required"] = chk.finnish_required
-                        row["Finnish evidence"] = chk.finnish_evidence
-                        row["Deadline"] = chk.deadline or row["Deadline"]
-                        row["Field"] = chk.field or row["Field"]
-                        row["Location"] = row["Location"] or chk.location
-                    except Exception as e:
-                        errors.append(f"{job.title}: {e}")
+            row["Apply link"] = link
+            row["How to apply"] = _default_how(link)
+            posting = fetch_posting(link) if config.FETCH_JOB_PAGES and link else Posting()
+            if posting.apply_link:
+                row["Apply link"] = posting.apply_link
+                row["How to apply"] = posting.how_to_apply
+            row["Level"] = posting.level
+            if len(posting.text) > 300:
+                (DESC_DIR / f"{job_id}.txt").write_text(posting.text, encoding="utf-8")
+                try:
+                    chk = check_posting(job, posting.text)
+                    row["Finnish required"] = chk.finnish_required
+                    row["Finnish evidence"] = chk.finnish_evidence
+                    row["Deadline"] = chk.deadline or row["Deadline"]
+                    row["Field"] = chk.field or row["Field"]
+                    row["Location"] = row["Location"] or chk.location
+                    row["Level"] = row["Level"] or chk.level
+                except Exception as e:
+                    errors.append(f"{job.title}: {e}")
             new_rows.append(row)
         processed.add(email["id"])
 

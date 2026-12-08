@@ -69,6 +69,8 @@ Steve, main agent (orchestrator.py)  ── owns the master plan, decides what t
 | Job title, Company, Location, Deadline, Field | bot | From the alert email, improved from the job page when it can be read |
 | **Finnish required** | bot | `Yes` (red), `Nice to have` (amber), `No` (green), `Unknown` |
 | Finnish evidence | bot | The sentence or reason behind the decision |
+| Level | bot | LinkedIn's seniority level (Internship, Entry level, Associate, Mid-Senior level...) when the page shows it |
+| Apply link, How to apply | bot | The company's own job page when the posting links to it (`Company site`), otherwise the LinkedIn or Duunitori link (`Easy Apply`, `Via LinkedIn Apply button`, `Via Duunitori`) |
 | Apply status | you / bot | Dropdown: Not applied, To apply, Applied, Skipped |
 | Response status | you | Dropdown: No response, Interview, Offer, Rejected, Ghosted |
 | Source, Link, Email date, Added on | bot | |
@@ -83,8 +85,12 @@ Close the file in Excel while the bot runs, or it cannot save.
 1. Scrape new alert emails into the tracker.
 2. List open jobs.
 3. Rank them: Finnish `No` first, then `Nice to have`, `Unknown`, and `Yes` last; sooner deadlines first; expired jobs skipped.
-4. Tailor a CV and cover letter for every job that doesn't need Finnish and has no files yet.
-5. Print a short report with Job IDs.
+4. Tailor a CV and cover letter for every job that doesn't need Finnish and has no files yet. Steve then reviews each CV like an HR screener (title line, first summary sentence, filler words, JD keywords, action verbs), and the CV is converted to PDF with LibreOffice to check it fits one page. If it doesn't, Rosie shortens it (up to `AUTOBOT_MAX_SHORTEN_ATTEMPTS`, default 2 rounds).
+5. Print a short report with Job IDs, apply links and deadlines in the next 3 days.
+
+**One-page check.** Needs [LibreOffice](https://www.libreoffice.org/) installed. It is found on PATH or in the usual install folder; set `AUTOBOT_SOFFICE` to the full path of `soffice` otherwise. Without it the CV is still written, and `notes.md` says the page count was not checked. Set `AUTOBOT_REVIEW_CVS=false` to skip Steve's review.
+
+`notes.md` in each job folder holds the fit score, top-15 keywords, gaps, change log, ATS audit, page check, Steve's review edits, items to verify and 3 interview questions with answers.
 
 You can change the plan in plain words: `python main.py run "only scrape, don't tailor anything"`, or edit `MASTER_PLAN` in `autobot/orchestrator.py`.
 
@@ -161,7 +167,7 @@ python main.py status 3fa9c01b2e --response Interview
 ## How the Finnish check works
 
 1. The scraper reads each alert email and lists the jobs in it.
-2. For each new job it downloads the public job page (Duunitori pages and LinkedIn's public job view) and asks Claude to decide, using rules such as "sujuva suomen kielen taito" → `Yes`, "katsotaan eduksi" → `Nice to have`, English posting with no Finnish requirement → `No`.
+2. For each new job it downloads the public job page (Duunitori pages, and for LinkedIn the guest address `https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/<ID>`, which needs no login, with the normal job page as a fallback) and asks Claude to decide, using rules such as "sujuva suomen kielen taito" → `Yes`, "katsotaan eduksi" → `Nice to have`, English posting with no Finnish requirement → `No`.
 3. If the page can't be downloaded (LinkedIn sometimes blocks it), the decision is based on the email alone and is often `Unknown`. Check those by hand.
 
 Set `AUTOBOT_FETCH_JOB_PAGES=false` in `.env` to skip page downloads.

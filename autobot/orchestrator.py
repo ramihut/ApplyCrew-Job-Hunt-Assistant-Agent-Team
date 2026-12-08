@@ -24,10 +24,12 @@ MASTER PLAN (the default run, when the user just says "run" or "daily run"):
    then "Unknown"; "Yes" last unless the user says they speak Finnish. Within a group, sooner
    deadlines first. Skip jobs whose deadline has passed.
 4. Tailor applications (tailor_application) only for jobs the user picked, or, on a default run,
-   for every open job where Finnish is "No" or "Nice to have" and no files exist yet
-   ("Tailored files" empty).
-5. Finish with a short report: new jobs found, how many need Finnish, what you tailored and where
-   the files are, and which jobs to look at next.
+   for every open job where Finnish is "No" or "Nice to have", no files exist yet
+   ("Tailored files" empty) and the deadline has not passed. The tool also runs your own HR-screener
+   review of each CV and checks it fits one page; mention any CV that is still over one page.
+5. Finish with a short report: new jobs found, how many need
+   Finnish, what you tailored and where the files are (with the apply link and how to apply),
+   deadlines in the next 3 days, and which jobs to look at next.
 
 Other requests: follow the user's instruction using the same tools, e.g. "mark job X as applied",
 "show me jobs without Finnish", "tailor job X and stress my Python experience".
@@ -66,8 +68,10 @@ TOOLS = [
     },
     {
         "name": "tailor_application",
-        "description": "Run the CV/cover-letter sub-agent for one job. Writes CV.docx, Cover_letter.docx "
-        "and notes.md into a new folder for that job (inside the matching CV category folder) and records the folder in the tracker.",
+        "description": "Run the CV/cover-letter sub-agent for one job. Rosie drafts, you (Steve) review the "
+        "CV as an HR screener, and the CV is shortened until it fits one page. Writes the CV, cover letter "
+        "and notes.md into a new folder for that job and records the folder in the tracker. Returns "
+        "cv_pages (null if it could not be measured) and your review edits.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -102,8 +106,9 @@ def _list_jobs(apply_status: str = "", finnish_required: str = "", limit: int = 
         jobs = [j for j in jobs if str(j["Apply status"]).lower() == apply_status.lower()]
     if finnish_required:
         jobs = [j for j in jobs if str(j["Finnish required"]).lower() == finnish_required.lower()]
-    keep = ("Job ID", "Job title", "Company", "Location", "Deadline", "Field",
-            "Finnish required", "Apply status", "Response status", "Tailored files")
+    keep = ("Job ID", "Job title", "Company", "Location", "Deadline", "Field", "Level",
+            "Finnish required", "Apply status", "Response status", "Apply link", "How to apply",
+            "Tailored files")
     return {"today": date.today().isoformat(), "count": len(jobs),
             "jobs": [{k: str(j[k]) for k in keep} for j in jobs[:limit]]}
 

@@ -1,5 +1,7 @@
 """Offline tests: no Gmail or Claude calls (both are faked). Run: python -m pytest -q"""
-import os, sys, tempfile
+import os, shutil, sys, tempfile
+
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -87,21 +89,50 @@ def test_tailor(monkeypatch):
     monkeypatch.setattr(config, "APPLICATIONS_DIR", lib / "Auto-Apply" / "Jobs")
     monkeypatch.setattr(config, "CANDIDATE_NAME", "")
 
+    calls = []
+
     def fake_ask(model, system, prompt, schema, **kw):
+        calls.append(schema.__name__)
+        if schema is tailor_agent.CVReview:
+            assert "HR screener" in system and "<cv_to_review>" in prompt and "Power BI" in prompt
+            return tailor_agent.CVReview(cv_markdown="# Jane Doe\n### Data Analyst\n## Skills\n- **Python**\n- SQL\n- extra line",
+                                         edits=["Added the JD title line"], verdict="Passes.")
+        if schema is tailor_agent.ShorterCV:
+            assert "Data Analyst" in prompt and "2 pages" in prompt
+            return tailor_agent.ShorterCV(cv_markdown="# Jane Doe\n### Data Analyst\n## Skills\n- **Python**",
+                                          cuts=["Dropped SQL line"])
         assert "Power BI" in prompt and "Dear Rovio team" in prompt and "should be ignored" not in prompt
         assert prompt.index("Power BI") < prompt.index("SEO")  # job's category comes first
+        assert "ONE page" in system
         return tailor_agent.TailoredApplication(candidate_name="Jane Doe",
             cv_markdown="# Jane Doe\n## Skills\n- **Python**\n- SQL", cover_letter="Dear Wolt,\n\nHello.\n\nJane Doe",
-            match_summary="Good fit.", matched_keywords=["Python"], gaps=["Tableau"], match_score=70)
+            match_summary="Good fit.", matched_keywords=["Python"], top_keywords=["Python", "SQL"], gaps=["Tableau"],
+            match_score=70, change_log=["Moved Python first"], ats_audit=["Standard headings"],
+            items_to_verify=["Power BI level"],
+            interview_qa=[tailor_agent.InterviewQA(question="Why Wolt?", answer="Data culture.")])
     monkeypatch.setattr(tailor_agent, "ask_structured", fake_ask)
+    # first render is 2 pages, the shortened one fits
+    from autobot import ats_docx
+    from docx import Document as D
+    monkeypatch.setattr(ats_docx, "page_count",
+                        lambda p: 2 if "extra line" in "\n".join(x.text for x in D(p).paragraphs) else 1)
     jid = next(j["Job ID"] for j in job_store.load_jobs() if j["Company"] == "Wolt")
     r = tailor_agent.run(jid, log=lambda *a: None)
+    assert calls == ["TailoredApplication", "CVReview", "ShorterCV"]
+    assert r["cv_pages"] == 1 and r["review_edits"] == ["Added the JD title line"]
     folder = Path(r["folder"])
     assert folder.parent == lib / "Auto-Apply" / "Jobs"
     assert folder.name.startswith("20") and "Wolt Data Analyst" in folder.name
     assert (folder / "Jane Doe - Data Analyst - CV.docx").exists()
     assert (folder / "Jane Doe - Data Analyst - Cover letter.docx").exists()
     assert job_store.get_job(jid)["Tailored files"] == str(folder)
+    cv_text = "\n".join(p.text for p in Document(folder / "Jane Doe - Data Analyst - CV.docx").paragraphs)
+    assert "extra line" not in cv_text and "Data Analyst" in cv_text  # reviewed, then shortened
+    notes = (folder / "notes.md").read_text(encoding="utf-8")
+    for part in ("## Top keywords", "## Change log", "## ATS audit", "Page check: Fits on one page",
+                 "Dropped SQL line", "## Steve's review", "Added the JD title line", "## Items to verify",
+                 "Why Wolt?"):
+        assert part in notes, part
 
 
 def test_request_shape(monkeypatch):
@@ -122,3 +153,125 @@ def test_request_shape(monkeypatch):
     assert orchestrator.run_plan("hi", log=lambda *a: None) == "Done."
     assert seen["fallbacks"] == "default" and "server-side-fallback" in seen["beta"]
     assert seen["thinking"] == {"type": "adaptive"} and len(seen["tools"]) == 4
+
+
+# ---------- runbook behaviours: guest endpoint, apply link, level, one-page check ----------
+
+GUEST_HTML = """<html><body>
+<section class="description"><div class="show-more-less-html__markup">
+We are looking for a Junior Data Analyst. English is our working language. %s
+</div></section>
+<ul class="description__job-criteria-list">
+ <li class="description__job-criteria-item"><h3 class="description__job-criteria-subheader">Seniority level</h3>
+  <span class="description__job-criteria-text">%s</span></li>
+ <li class="description__job-criteria-item"><h3 class="description__job-criteria-subheader">Employment type</h3>
+  <span class="description__job-criteria-text">Full-time</span></li>
+</ul>
+%s
+</body></html>"""
+APPLY_CODE = ('<code id="applyUrl" style="display: none"><!--"https://www.linkedin.com/jobs/view/externalApply/'
+              '4012345678?url=https%3A%2F%2Fwolt%2Eteamtailor%2Ecom%2Fjobs%2F123&amp;urlHash=x"--></code>')
+
+
+class FakeResp:
+    def __init__(self, status, text=""):
+        self.status_code, self.text = status, text
+
+
+def test_linkedin_uses_guest_endpoint(monkeypatch):
+    seen = []
+
+    def fake_get(url, **kw):
+        seen.append(url)
+        return FakeResp(200, GUEST_HTML % ("x" * 400, "Entry level", APPLY_CODE))
+    monkeypatch.setattr(scraper_agent.requests, "get", fake_get)
+    p = scraper_agent.fetch_posting("https://www.linkedin.com/comm/jobs/view/4012345678/?trk=abc")
+    assert seen == ["https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/4012345678"]
+    assert "Junior Data Analyst" in p.text and "Full-time" not in p.text
+    assert p.level == "Entry level"
+    assert p.apply_link == "https://wolt.teamtailor.com/jobs/123" and p.how_to_apply == "Company site"
+
+
+def test_linkedin_falls_back_to_view_page_and_linkedin_apply(monkeypatch):
+    seen = []
+
+    def fake_get(url, **kw):
+        seen.append(url)
+        if "jobs-guest" in url:
+            return FakeResp(429)
+        return FakeResp(200, GUEST_HTML % ("", "Associate", "<button>Easy Apply</button>"))
+    monkeypatch.setattr(scraper_agent.requests, "get", fake_get)
+    p = scraper_agent.fetch_posting("https://www.linkedin.com/jobs/view/4012345678/")
+    assert seen[1] == "https://www.linkedin.com/jobs/view/4012345678/"
+    assert p.apply_link == "https://www.linkedin.com/jobs/view/4012345678/" and p.how_to_apply == "Easy Apply"
+    assert p.level == "Associate"
+
+
+def test_duunitori_apply_link(monkeypatch):
+    html = ('<html><body><main><h1>Myyjä</h1><p>Hae paikkaa.</p>'
+            '<a href="https://k-ryhma.rekrytointi.com/job/55">Siirry hakemaan</a></main></body></html>')
+    monkeypatch.setattr(scraper_agent.requests, "get", lambda url, **kw: FakeResp(200, html))
+    p = scraper_agent.fetch_posting("https://duunitori.fi/tyopaikat/tyo/myyja-1")
+    assert p.apply_link == "https://k-ryhma.rekrytointi.com/job/55" and p.how_to_apply == "Company site"
+    monkeypatch.setattr(scraper_agent.requests, "get",
+                        lambda url, **kw: FakeResp(200, "<main><p>Myyjä</p></main>"))
+    p = scraper_agent.fetch_posting("https://duunitori.fi/tyopaikat/tyo/myyja-1")
+    assert p.apply_link == "https://duunitori.fi/tyopaikat/tyo/myyja-1" and p.how_to_apply == "Via Duunitori"
+
+
+def test_scrape_fills_apply_link_and_level(monkeypatch):
+    import types
+    jobs_html = {"4000000001": ("Junior Data Analyst", "Entry level", APPLY_CODE),
+                 "4000000002": ("Senior Data Engineer", "Mid-Senior level", "")}
+    fake_gmail = types.SimpleNamespace(search_messages=lambda q, n: [
+        {"id": "m9", "from": "jobalerts-noreply@linkedin.com", "subject": "New jobs: Nokia",
+         "date": "2026-12-01", "html": "", "text": "jobs"}])
+    monkeypatch.setitem(sys.modules, "autobot.gmail_client", fake_gmail)
+    import autobot
+    monkeypatch.setattr(autobot, "gmail_client", fake_gmail, raising=False)
+    monkeypatch.setattr(config, "FETCH_JOB_PAGES", True)
+
+    def fake_get(url, **kw):
+        assert "jobs-guest" in url
+        title, level, extra = jobs_html[url.rsplit("/", 1)[1]]
+        return FakeResp(200, GUEST_HTML % (title + " " + "y" * 400, level, extra))
+    monkeypatch.setattr(scraper_agent.requests, "get", fake_get)
+
+    def fake_ask(model, system, prompt, schema, **kw):
+        if schema is scraper_agent.AlertJobs:
+            return scraper_agent.AlertJobs(jobs=[
+                scraper_agent.AlertJob(title=t, company="Nokia", location="Espoo",
+                    link=f"https://www.linkedin.com/comm/jobs/view/{i}/", deadline="", field="Data",
+                    finnish_required="Unknown", finnish_evidence="Not stated")
+                for i, (t, _, _) in jobs_html.items()])
+        return scraper_agent.PostingCheck(finnish_required="No", finnish_evidence="English is our working language",
+                                          deadline="2026-12-20", field="Data", location="Espoo", level="")
+    monkeypatch.setattr(scraper_agent, "ask_structured", fake_ask)
+
+    s = scraper_agent.run(days=7, log=lambda *a: None)
+    assert s["new_jobs"] == 2  # no level filter: every level is kept
+    rows = {j["Job title"]: j for j in job_store.load_jobs() if j["Company"] == "Nokia"}
+    assert rows["Senior Data Engineer"]["Level"] == "Mid-Senior level"
+    assert rows["Senior Data Engineer"]["How to apply"] == "Via LinkedIn Apply button"
+    row = rows["Junior Data Analyst"]
+    assert row["Job title"] == "Junior Data Analyst" and row["Level"] == "Entry level"
+    assert row["Apply link"] == "https://wolt.teamtailor.com/jobs/123" and row["How to apply"] == "Company site"
+    assert row["Finnish required"] == "No" and row["Deadline"] == "2026-12-20"
+
+
+def test_page_count_without_libreoffice(monkeypatch, tmp_path):
+    from autobot import ats_docx
+    monkeypatch.setattr(ats_docx, "find_soffice", lambda: None)
+    assert ats_docx.page_count(tmp_path / "x.docx") is None
+
+
+@pytest.mark.skipif(not (shutil.which("soffice") or shutil.which("libreoffice")), reason="LibreOffice not installed")
+def test_page_count_real(tmp_path):
+    from autobot import ats_docx
+    short = tmp_path / "short.docx"
+    ats_docx.cv_markdown_to_docx("# Jane Doe\n## Skills\n- Python", short)
+    long = tmp_path / "long.docx"
+    ats_docx.cv_markdown_to_docx("# Jane Doe\n## Experience\n" + "\n".join(f"- Bullet {i} " + "word " * 40
+                                                                               for i in range(80)), long)
+    assert ats_docx.page_count(short) == 1
+    assert ats_docx.page_count(long) > 1

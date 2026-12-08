@@ -187,3 +187,54 @@ def _spacing(run, twentieths: int) -> None:
     sp = OxmlElement("w:spacing")
     sp.set(qn("w:val"), str(twentieths))
     rpr.append(sp)
+
+
+# ---------- one-page check ----------
+
+_SOFFICE_CANDIDATES = (
+    r"C:\Program Files\LibreOffice\program\soffice.exe",
+    r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+    "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+)
+
+
+def find_soffice() -> str | None:
+    """LibreOffice's command-line binary, or None if it is not installed."""
+    import shutil
+
+    configured = os.getenv("AUTOBOT_SOFFICE", "").strip()
+    if configured:
+        return configured if Path(configured).exists() else shutil.which(configured)
+    for name in ("soffice", "libreoffice"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return next((c for c in _SOFFICE_CANDIDATES if Path(c).exists()), None)
+
+
+def page_count(docx_path: Path, timeout: int = 120) -> int | None:
+    """Pages the .docx fills when printed, measured by converting it to PDF with LibreOffice.
+    Returns None when LibreOffice is missing or the conversion fails."""
+    import subprocess
+    import tempfile
+
+    from pypdf import PdfReader
+
+    soffice = find_soffice()
+    if not soffice:
+        return None
+    docx_path = Path(docx_path)
+    with tempfile.TemporaryDirectory() as tmp:
+        profile = Path(tmp, "profile").as_uri()  # own profile, so an open LibreOffice doesn't block it
+        try:
+            subprocess.run(
+                [soffice, f"-env:UserInstallation={profile}", "--headless", "--convert-to", "pdf",
+                 "--outdir", tmp, str(docx_path)],
+                capture_output=True, timeout=timeout, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        pdf = Path(tmp, docx_path.stem + ".pdf")
+        if not pdf.exists():
+            return None
+        return len(PdfReader(pdf).pages)
