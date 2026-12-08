@@ -122,3 +122,50 @@ def test_request_shape(monkeypatch):
     assert orchestrator.run_plan("hi", log=lambda *a: None) == "Done."
     assert seen["fallbacks"] == "default" and "server-side-fallback" in seen["beta"]
     assert seen["thinking"] == {"type": "adaptive"} and len(seen["tools"]) == 4
+
+
+APPLIED_TEXT = """Your application was sent to White Marketing
+
+Graphic AND Motion Designer for Digital Advertising
+White Marketing
+Spain
+View job: https://www.linkedin.com/comm/jobs/view/4494480884/?trackingId=x
+
+Applied on November 26, 2026
+View similar jobs you may be interested in
+
+Brand Designer
+Zero
+Helsinki
+View job: https://www.linkedin.com/comm/jobs/view/4489973411/?trackingId=y
+"""
+
+
+def test_application_emails_mark_applied(monkeypatch):
+    import types
+    tracker = tmp / "applied.xlsx"
+    monkeypatch.setattr(config, "JOBS_XLSX", tracker)
+    monkeypatch.setattr(scraper_agent, "STATE_FILE", tmp / "applied_state.json")
+    li = "LinkedIn <jobs-noreply@linkedin.com>"
+    fake_gmail = types.SimpleNamespace(search_messages=lambda q, n: [
+        {"id": "a1", "from": li, "subject": "Rami, your application was sent to White Marketing",
+         "date": "2026-11-26", "html": "", "text": APPLIED_TEXT},
+        {"id": "a2", "from": li, "subject": "Your application was viewed by White Marketing",
+         "date": "2026-11-30", "html": "", "text": "footer only"},
+    ])
+    monkeypatch.setitem(sys.modules, "autobot.gmail_client", fake_gmail)
+    import autobot
+    monkeypatch.setattr(autobot, "gmail_client", fake_gmail, raising=False)
+    monkeypatch.setattr(scraper_agent, "ask_structured",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no LLM for these")))
+
+    assert scraper_agent.application_event({"from": li, "subject": "Data Analyst: Wolt"}) is None
+    s = scraper_agent.run(days=7, log=lambda *a: None)
+    assert not s["errors"], s["errors"]
+    assert len(s["applications"]) == 2
+    jobs = job_store.load_jobs()
+    assert len(jobs) == 1  # the "similar jobs" in a confirmation are not added
+    j = jobs[0]
+    assert j["Job title"] == "Graphic AND Motion Designer for Digital Advertising"
+    assert j["Apply status"] == "Applied"
+    assert "applied 2026-11-26" in j["Notes"] and "viewed 2026-11-30" in j["Notes"]

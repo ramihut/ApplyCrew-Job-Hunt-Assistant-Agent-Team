@@ -37,6 +37,11 @@ Rules:
 - Never mark a job Applied unless the user says they applied.
 - Keep the final report short and plain, with Job IDs so the user can refer to them."""
 
+FINNISH_SPEAKER_NOTE = """
+
+The user speaks Finnish. Treat Finnish "Yes" jobs exactly like "No" jobs when ranking and when
+choosing what to tailor; mention the Finnish column only as information."""
+
 TOOLS = [
     {
         "name": "scrape_new_jobs",
@@ -141,7 +146,7 @@ def chat_turn(messages: list, log=print, max_steps: int = 30) -> str:
         response = client.beta.messages.create(
             model=config.MODEL,
             max_tokens=16000,
-            system=MASTER_PLAN,
+            system=MASTER_PLAN + (FINNISH_SPEAKER_NOTE if config.SPEAKS_FINNISH else ""),
             tools=TOOLS,
             messages=messages,
             thinking={"type": "adaptive"},

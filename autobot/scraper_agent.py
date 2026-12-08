@@ -134,6 +134,81 @@ def fetch_posting_text(url: str) -> str:
     return text[:20000]
 
 
+# ---------- LinkedIn application emails ----------
+# jobs-noreply@linkedin.com also sends "your application was sent / viewed" mail. Those are not
+# job alerts: they tell us the user already applied, so they update the tracker instead.
+
+_APPLICATION_SUBJECTS = [
+    ("applied", re.compile(r"your application was sent to (?P<company>.+)$", re.I)),
+    ("viewed", re.compile(r"your application was viewed by (?P<company>.+)$", re.I)),
+    ("update", re.compile(r"^your application to (?P<title>.+) at (?P<company>.+)$", re.I)),
+]
+_JOB_ID_RE = re.compile(r"linkedin\.com/(?:comm/)?jobs/view/(\d+)")
+
+
+def application_event(email: dict) -> dict | None:
+    """Return {"kind", "company", "title"?} if this is a LinkedIn application email, else None."""
+    if "linkedin" not in email.get("from", "").lower():
+        return None
+    subject = (email.get("subject") or "").strip()
+    for kind, rx in _APPLICATION_SUBJECTS:
+        m = rx.search(subject)
+        if m:
+            return {"kind": kind, **{k: v.strip() for k, v in m.groupdict().items()}}
+    return None
+
+
+def _first_job(email: dict) -> tuple[str, str]:
+    """(LinkedIn job link, title) of the first job in an application email; title may be empty."""
+    text = email.get("text") or ""
+    m = _JOB_ID_RE.search(text) or _JOB_ID_RE.search(email.get("html") or "")
+    if not m:
+        return "", ""
+    link = f"https://www.linkedin.com/jobs/view/{m.group(1)}/"
+    title = ""
+    head = text[: m.start()].splitlines() if text else []
+    lines = [l.strip() for l in head if l.strip() and not l.strip().startswith(("View job", "Your application"))]
+    if len(lines) >= 3:
+        title = lines[-3]  # plain text order: title, company, location, "View job: <link>"
+    return link, title
+
+
+def _add_note(job: dict, note: str) -> str:
+    old = str(job.get("Notes") or "").strip()
+    return note if not old else (old if note in old else f"{old}; {note}")
+
+
+def handle_application_email(email: dict, event: dict) -> str:
+    """Update the tracker from one application email. Returns a one-line log message."""
+    company, day = event["company"], str(email.get("date", ""))[:10]
+    if event["kind"] == "applied":
+        link, title = _first_job(email)
+        if not link:
+            return f"applied at {company}, but no job link found"
+        job_id = job_store.make_job_id(link, title, company)
+        note = f"LinkedIn: applied {day}"
+        job = job_store.get_job(job_id)
+        if job:
+            job_store.update_job(job_id, **{"Apply status": "Applied", "Notes": _add_note(job, note)})
+        else:
+            job_store.add_jobs([{
+                "Job ID": job_id, "Job title": title or "(see link)", "Company": company,
+                "Source": "LinkedIn", "Link": link, "Email date": email.get("date", ""),
+                "Apply status": "Applied", "Notes": note,
+            }])
+        return f"marked Applied: {title or link} at {company}"
+    # viewed / update: find the matching application by company (and title when given)
+    note = f"LinkedIn: application viewed {day}" if event["kind"] == "viewed" \
+        else f"LinkedIn: application update {day}, read the email"
+    want_title = event.get("title", "").lower()
+    matches = [j for j in job_store.load_jobs()
+               if str(j["Company"]).strip().lower() == company.lower()
+               and (not want_title or str(j["Job title"]).strip().lower() == want_title)]
+    for j in matches:
+        job_store.update_job(j["Job ID"], **{"Notes": _add_note(j, note)})
+    return f"{event['kind']} at {company}: {len(matches)} tracker row(s) noted"
+
+
 # ---------- the agent's steps ----------
 
 def extract_jobs_from_email(email: dict) -> list[AlertJob]:
@@ -176,15 +251,25 @@ def run(days: int = None, max_emails: int = 100, log=print) -> dict:
     emails = [m for m in gmail_client.search_messages(query, max_emails) if m["id"] not in processed]
     log(f"Found {len(emails)} unread-by-bot alert emails from the last {days} days.")
 
-    known = job_store.known_ids()
-    new_rows, errors = [], []
+    new_rows, errors, applications = [], [], []
     for email in emails:
+        event = application_event(email)
+        if event:
+            try:
+                applications.append(handle_application_email(email, event))
+            except Exception as e:
+                errors.append(f"{email['subject']}: {e}")
+                continue
+            log(f"  {email['subject'][:70]!r}: {applications[-1]}")
+            processed.add(email["id"])
+            continue
         try:
             jobs = extract_jobs_from_email(email)
         except Exception as e:  # keep going if one email fails
             errors.append(f"{email['subject']}: {e}")
             continue
         log(f"  {email['subject'][:70]!r}: {len(jobs)} jobs")
+        known = job_store.known_ids() | {r["Job ID"] for r in new_rows}
         for job in jobs:
             link = clean_link(job.link)
             job_id = job_store.make_job_id(link, job.title, job.company)
@@ -231,6 +316,7 @@ def run(days: int = None, max_emails: int = 100, log=print) -> dict:
             {k: r[k] for k in ("Job ID", "Job title", "Company", "Location", "Finnish required", "Deadline")}
             for r in added
         ],
+        "applications": applications,
         "errors": errors,
         "tracker": str(config.JOBS_XLSX),
     }
