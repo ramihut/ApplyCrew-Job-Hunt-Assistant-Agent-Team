@@ -219,21 +219,7 @@ def test_duunitori_apply_link(monkeypatch):
     assert p.apply_link == "https://duunitori.fi/tyopaikat/tyo/myyja-1" and p.how_to_apply == "Via Duunitori"
 
 
-def test_level_filter():
-    ok = scraper_agent.level_allowed
-    assert ok("Data Analyst", "Entry level", rule="junior")
-    assert ok("Junior Developer", "Mid-Senior level", rule="junior")  # junior title wins
-    assert ok("Harjoittelija, talous", "", rule="junior")
-    assert not ok("Senior Data Analyst", "", rule="junior")
-    assert not ok("Marketing Manager", "", rule="junior")
-    assert not ok("Data Analyst", "Mid-Senior level", rule="junior")
-    assert not ok("Data Analyst", "", "You have 3+ years of experience with SQL.", rule="junior")
-    assert not ok("Analyytikko", "", "Edellytämme vähintään 5 vuoden kokemusta.", rule="junior")
-    assert ok("Data Analyst", "", "Founded 10 years ago. 1-2 years of experience is a plus.", rule="junior")
-    assert ok("Senior Data Analyst", "Director", rule="off")
-
-
-def test_scrape_fills_apply_link_level_and_skips_senior(monkeypatch):
+def test_scrape_fills_apply_link_and_level(monkeypatch):
     import types
     jobs_html = {"4000000001": ("Junior Data Analyst", "Entry level", APPLY_CODE),
                  "4000000002": ("Senior Data Engineer", "Mid-Senior level", "")}
@@ -244,7 +230,6 @@ def test_scrape_fills_apply_link_level_and_skips_senior(monkeypatch):
     import autobot
     monkeypatch.setattr(autobot, "gmail_client", fake_gmail, raising=False)
     monkeypatch.setattr(config, "FETCH_JOB_PAGES", True)
-    monkeypatch.setattr(config, "LEVEL_FILTER", "junior")
 
     def fake_get(url, **kw):
         assert "jobs-guest" in url
@@ -264,18 +249,14 @@ def test_scrape_fills_apply_link_level_and_skips_senior(monkeypatch):
     monkeypatch.setattr(scraper_agent, "ask_structured", fake_ask)
 
     s = scraper_agent.run(days=7, log=lambda *a: None)
-    assert s["new_jobs"] == 1 and s["skipped_for_level"] == 1
-    row = next(j for j in job_store.load_jobs() if j["Company"] == "Nokia")
+    assert s["new_jobs"] == 2  # no level filter: every level is kept
+    rows = {j["Job title"]: j for j in job_store.load_jobs() if j["Company"] == "Nokia"}
+    assert rows["Senior Data Engineer"]["Level"] == "Mid-Senior level"
+    assert rows["Senior Data Engineer"]["How to apply"] == "Via LinkedIn Apply button"
+    row = rows["Junior Data Analyst"]
     assert row["Job title"] == "Junior Data Analyst" and row["Level"] == "Entry level"
     assert row["Apply link"] == "https://wolt.teamtailor.com/jobs/123" and row["How to apply"] == "Company site"
     assert row["Finnish required"] == "No" and row["Deadline"] == "2026-12-20"
-
-
-def test_master_plan_follows_level_setting(monkeypatch):
-    monkeypatch.setattr(config, "LEVEL_FILTER", "junior")
-    assert "above junior" in orchestrator.master_plan()
-    monkeypatch.setattr(config, "LEVEL_FILTER", "off")
-    assert "junior" not in orchestrator.master_plan() and "{level_rule}" not in orchestrator.master_plan()
 
 
 def test_page_count_without_libreoffice(monkeypatch, tmp_path):

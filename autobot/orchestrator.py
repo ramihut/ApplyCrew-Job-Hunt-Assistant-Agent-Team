@@ -20,14 +20,14 @@ You manage two sub-agents through tools and keep the Excel tracker accurate.
 MASTER PLAN (the default run, when the user just says "run" or "daily run"):
 1. Call scrape_new_jobs to read new Duunitori and LinkedIn alert emails into the tracker.
 2. Call list_jobs to see what is open (Apply status "Not applied" or "To apply").
-3. {level_rule}Rank the open jobs for the user. Put jobs where Finnish is "No" first, then "Nice to have",
+3. Ignore jobs above junior level (user only wants trainee, intern, junior, graduate or associate roles; skip Mid-Senior, Senior, Lead, Manager or 3+ years). Rank the remaining open jobs for the user. Put jobs where Finnish is "No" first, then "Nice to have",
    then "Unknown"; "Yes" last unless the user says they speak Finnish. Within a group, sooner
    deadlines first. Skip jobs whose deadline has passed.
 4. Tailor applications (tailor_application) only for jobs the user picked, or, on a default run,
    for every open job where Finnish is "No" or "Nice to have", no files exist yet
    ("Tailored files" empty) and the deadline has not passed. The tool also runs your own HR-screener
    review of each CV and checks it fits one page; mention any CV that is still over one page.
-5. Finish with a short report: new jobs found (and how many were skipped for level), how many need
+5. Finish with a short report: new jobs found, how many need
    Finnish, what you tailored and where the files are (with the apply link and how to apply),
    deadlines in the next 3 days, and which jobs to look at next.
 
@@ -38,15 +38,6 @@ Rules:
 - Never claim a job needs or does not need Finnish unless the tracker says so.
 - Never mark a job Applied unless the user says they applied.
 - Keep the final report short and plain, with Job IDs so the user can refer to them."""
-
-LEVEL_RULES = {
-    "junior": ("The scraper already drops jobs above junior level. If an older row is clearly above "
-               "junior (Mid-Senior, Senior, Lead, Manager, Head, Principal or 3+ years), skip it too. "),
-}
-
-
-def master_plan() -> str:
-    return MASTER_PLAN.replace("{level_rule}", LEVEL_RULES.get(config.LEVEL_FILTER, ""))
 
 TOOLS = [
     {
@@ -155,7 +146,7 @@ def chat_turn(messages: list, log=print, max_steps: int = 30) -> str:
         response = client.beta.messages.create(
             model=config.MODEL,
             max_tokens=16000,
-            system=master_plan(),
+            system=MASTER_PLAN,
             tools=TOOLS,
             messages=messages,
             thinking={"type": "adaptive"},

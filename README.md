@@ -82,13 +82,11 @@ Close the file in Excel while the bot runs, or it cannot save.
 
 ## The master plan (what `python main.py run` does)
 
-1. Scrape new alert emails into the tracker. Jobs above your level are skipped and counted (see the level filter below).
+1. Scrape new alert emails into the tracker.
 2. List open jobs.
 3. Rank them: Finnish `No` first, then `Nice to have`, `Unknown`, and `Yes` last; sooner deadlines first; expired jobs skipped.
 4. Tailor a CV and cover letter for every job that doesn't need Finnish and has no files yet. Steve then reviews each CV like an HR screener (title line, first summary sentence, filler words, JD keywords, action verbs), and the CV is converted to PDF with LibreOffice to check it fits one page. If it doesn't, Rosie shortens it (up to `AUTOBOT_MAX_SHORTEN_ATTEMPTS`, default 2 rounds).
 5. Print a short report with Job IDs, apply links and deadlines in the next 3 days.
-
-**Level filter.** `AUTOBOT_LEVEL_FILTER=junior` (the default) keeps Internship, Entry level and Associate roles and titles with trainee, intern, harjoittelija, junior or graduate, and drops Mid-Senior, Senior, Lead, Manager, Head, Principal and postings asking for 3+ years of experience. Set `AUTOBOT_LEVEL_FILTER=off` to keep every level.
 
 **One-page check.** Needs [LibreOffice](https://www.libreoffice.org/) installed. It is found on PATH or in the usual install folder; set `AUTOBOT_SOFFICE` to the full path of `soffice` otherwise. Without it the CV is still written, and `notes.md` says the page count was not checked. Set `AUTOBOT_REVIEW_CVS=false` to skip Steve's review.
 

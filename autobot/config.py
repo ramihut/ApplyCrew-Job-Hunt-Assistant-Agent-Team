@@ -56,11 +56,6 @@ GMAIL_QUERY = os.getenv(
 # Fetch each job's own page to read the full description (better Finnish detection).
 FETCH_JOB_PAGES = os.getenv("AUTOBOT_FETCH_JOB_PAGES", "true").lower() == "true"
 
-# Level filter (runbook step 3c). "junior" keeps internship / entry level / associate roles and
-# titles with trainee, intern, junior, graduate; it drops Mid-Senior, Senior, Lead, Manager, Head,
-# Principal and postings asking for 3+ years. Dropped jobs are counted, not added. "off" keeps all.
-LEVEL_FILTER = os.getenv("AUTOBOT_LEVEL_FILTER", "junior").strip().lower()
-
 # After Rosie drafts a CV, Steve reviews it like an HR screener (runbook step 5b).
 REVIEW_CVS = os.getenv("AUTOBOT_REVIEW_CVS", "true").lower() == "true"
 # LibreOffice is used to check the CV fits one page. Found on PATH or in the usual install

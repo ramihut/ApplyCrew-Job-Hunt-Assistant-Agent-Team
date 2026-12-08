@@ -226,40 +226,6 @@ def fetch_posting_text(url: str) -> str:
     return fetch_posting(url).text
 
 
-LEVEL_KEEP = {"internship", "entry level", "associate"}
-LEVEL_DROP = {"mid-senior level", "director", "executive"}
-JUNIOR_TITLE = re.compile(r"trainee|intern|harjoittelij|junior|graduate|summer job|kesätyö", re.I)
-SENIOR_TITLE = re.compile(r"\b(senior|sr\.?|lead|manager|head|principal|director|chief|vp)\b|päällikkö|johtaja", re.I)
-YEARS = re.compile(r"(\d{1,2})\s*\+?\s*(?:[-–]\s*\d{1,2}\s*)?\+?\s*(?:years?|yrs|vuo(?:si|tta|den))", re.I)
-
-
-def years_required(text: str) -> int:
-    """Largest 'N years ... experience' figure in the posting (0 if none)."""
-    best = 0
-    for m in YEARS.finditer(text or ""):
-        # look only inside the same sentence
-        tail = re.split(r"[.!?\n]", text[m.end():m.end() + 60])[0].lower()
-        head = re.split(r"[.!?\n]", text[max(0, m.start() - 40):m.start()])[-1].lower()
-        if "experience" in tail or "kokemus" in tail or "experience" in head or "kokemus" in head:
-            best = max(best, int(m.group(1)))
-    return best
-
-
-def level_allowed(title: str, level: str = "", text: str = "", rule: str = None) -> bool:
-    """Runbook step 3c. True when the job passes the level filter."""
-    rule = (rule or config.LEVEL_FILTER).lower()
-    if rule in ("", "off", "none", "all"):
-        return True
-    if JUNIOR_TITLE.search(title or ""):
-        return True
-    lvl = (level or "").strip().lower()
-    if lvl in LEVEL_DROP or SENIOR_TITLE.search(title or ""):
-        return False
-    if years_required(text) >= 3:
-        return False
-    return True
-
-
 # ---------- the agent's steps ----------
 
 def extract_jobs_from_email(email: dict) -> list[AlertJob]:
@@ -311,7 +277,7 @@ def run(days: int = None, max_emails: int = 100, log=print) -> dict:
     log(f"Found {len(emails)} unread-by-bot alert emails from the last {days} days.")
 
     known = job_store.known_ids()
-    new_rows, errors, skipped_level = [], [], []
+    new_rows, errors = [], []
     for email in emails:
         try:
             jobs = extract_jobs_from_email(email)
@@ -357,9 +323,6 @@ def run(days: int = None, max_emails: int = 100, log=print) -> dict:
                     row["Level"] = row["Level"] or chk.level
                 except Exception as e:
                     errors.append(f"{job.title}: {e}")
-            if not level_allowed(job.title, row["Level"], posting.text):
-                skipped_level.append(f"{job.title} - {job.company} ({row['Level'] or 'title'})")
-                continue
             new_rows.append(row)
         processed.add(email["id"])
 
@@ -370,8 +333,6 @@ def run(days: int = None, max_emails: int = 100, log=print) -> dict:
         "emails_read": len(emails),
         "new_jobs": len(added),
         "finnish_breakdown": counts,
-        "skipped_for_level": len(skipped_level),
-        "skipped_for_level_list": skipped_level[:30],
         "new_job_list": [
             {k: r[k] for k in ("Job ID", "Job title", "Company", "Location", "Finnish required", "Deadline")}
             for r in added
@@ -379,6 +340,5 @@ def run(days: int = None, max_emails: int = 100, log=print) -> dict:
         "errors": errors,
         "tracker": str(config.JOBS_XLSX),
     }
-    log(f"Added {len(added)} new jobs to {config.JOBS_XLSX}. Finnish: {counts}. "
-        f"Skipped for level: {len(skipped_level)}")
+    log(f"Added {len(added)} new jobs to {config.JOBS_XLSX}. Finnish: {counts}")
     return summary
