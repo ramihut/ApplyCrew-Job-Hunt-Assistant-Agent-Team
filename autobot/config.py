@@ -56,6 +56,10 @@ GMAIL_QUERY = os.getenv(
 # Fetch each job's own page to read the full description (better Finnish detection).
 FETCH_JOB_PAGES = os.getenv("AUTOBOT_FETCH_JOB_PAGES", "true").lower() == "true"
 
+# Set to true if you speak Finnish: jobs that require Finnish are then kept, ranked and
+# tailored like any other job, and the Finnish column is for information only.
+SPEAKS_FINNISH = os.getenv("AUTOBOT_SPEAKS_FINNISH", "false").lower() == "true"
+
 # Language for the tailored CV and cover letter: "auto" follows the job posting.
 APPLICATION_LANGUAGE = os.getenv("AUTOBOT_APPLICATION_LANGUAGE", "English")
 

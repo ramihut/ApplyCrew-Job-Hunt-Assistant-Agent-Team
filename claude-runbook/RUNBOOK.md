@@ -14,6 +14,8 @@ Agents: **Steve** = lead agent (runs this plan, reviews, reports), **An** = job 
 - Tracker: `<path>/jobs.xlsx` (columns as in `autobot/job_store.py`)
 - Application folders: `<path>/Auto-Apply/Jobs`
 - Your files: `cv/cv_fixed_blocks.md`, `cv/personal_traits.md`, `cv/tailor_instructions.md` (on first setup, build the first two from the uploaded CVs and show them to the user). Keep personal files out of git.
+- Do you speak Finnish? `<yes/no>`. If yes, Finnish-required jobs are added and tailored like any
+  other job, and the Finnish column is information only.
 - State files kept next to this runbook: `state/last_run.txt`, `state/processed_emails.txt`,
   `state/removed_jobs.txt` (jobs you deleted; never re-add them)
 
@@ -26,6 +28,12 @@ Agents: **Steve** = lead agent (runs this plan, reviews, reports), **An** = job 
    company, location, LinkedIn job ID from `jobs/view/<ID>` (or the Duunitori link). Skip jobs already in
    the tracker or in removed_jobs.txt. Append the thread IDs to processed_emails.txt and write the
    current UTC time to last_run.txt at the end.
+2b. **Application emails are not alerts.** LinkedIn also sends "<Name>, your application was sent to
+   <Company>", "Your application was viewed by <Company>" and "Your application to <Title> at <Company>"
+   from jobs-noreply. Don't extract jobs from them. For "sent to": take the first `jobs/view/<ID>` job,
+   add it if missing and set Apply status to "Applied" with a note "LinkedIn: applied <date>". For
+   "viewed" and "application to": add a dated note to that company's row (read the "application to"
+   email yourself; it may be a rejection, but only change Response status when it clearly says so).
 3. **Finnish check.** Fetch each posting (see `fetch_postings.py`: LinkedIn guest endpoint
    `https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/<ID>`, or the Duunitori page). Decide:
    - Yes: Finnish required/fluent/native, or the posting is written only in Finnish.
@@ -41,7 +49,9 @@ Agents: **Steve** = lead agent (runs this plan, reviews, reports), **An** = job 
    Principal or 3+ years required. Count dropped jobs in the report; don't add them.
 4. **Add rows** with `job_store.add_jobs` (never overwrite Apply status, Response status or Notes).
    Only add jobs where Finnish is No or Nice to have; report Finnish-required ones as a count.
-5. **Rosie: tailor.** For every new job with Finnish = No or Nice to have, "Tailored files" empty and
+   If the user speaks Finnish, add every job instead.
+5. **Rosie: tailor.** For every new job with Finnish = No or Nice to have (any Finnish value if the
+   user speaks Finnish), "Tailored files" empty and
    the deadline not passed:
    - Source material: the newest CVs and cover letters in the matching CV library category folder.
      Never invent facts; only reorder, reword and emphasise.
